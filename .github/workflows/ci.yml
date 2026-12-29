@@ -28,8 +28,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: |
-          sudo apt-get update -q
-          sudo apt-get install -qy --no-install-recommends \
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update -q
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -qy --no-install-recommends \
             libmpv-dev libcurl4-openssl-dev pkg-config tmux python3 clang
       - run: make CC=${{ matrix.cc }} CFLAGS="-std=c99 -Wall -Wextra -Wno-unused-parameter -Werror ${{ matrix.cflags }}" hum check
 
@@ -61,13 +61,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: |
-          sudo apt-get update -q
-          sudo apt-get install -qy --no-install-recommends shellcheck mandoc python3
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update -q
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -qy --no-install-recommends shellcheck mandoc python3
       - run: shellcheck tests/run.sh
       - run: mandoc -T lint -W warning hum.1
       - run: python3 -m py_compile tests/server.py tests/bin/yt-dlp
       - name: install and uninstall leave nothing behind
         run: |
-          sudo apt-get install -qy --no-install-recommends libmpv-dev libcurl4-openssl-dev pkg-config
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -qy --no-install-recommends libmpv-dev libcurl4-openssl-dev pkg-config
           make install DESTDIR="$PWD/root" && ./root/usr/local/bin/hum -v
           make uninstall DESTDIR="$PWD/root" && test -z "$(find root -type f)"

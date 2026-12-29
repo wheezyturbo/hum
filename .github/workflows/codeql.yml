@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
   schedule:
     - cron: "17 4 * * 1"
 
@@ -26,7 +27,7 @@ jobs:
           languages: c-cpp
           build-mode: manual
       - run: |
-          sudo apt-get update -q
-          sudo apt-get install -qy --no-install-recommends libmpv-dev libcurl4-openssl-dev pkg-config
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update -q
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -qy --no-install-recommends libmpv-dev libcurl4-openssl-dev pkg-config
           make
       - uses: github/codeql-action/analyze@v4
