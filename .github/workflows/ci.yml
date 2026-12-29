@@ -44,7 +44,8 @@ jobs:
       - run: make hum check
 
   macos:
-    runs-on: macos-latest
+    # arm64 machines were unavailable for long stretches; Intel ones are not
+    runs-on: macos-15-intel
     timeout-minutes: 30
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
