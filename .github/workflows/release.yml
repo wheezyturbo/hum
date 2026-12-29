@@ -1,0 +1,41 @@
+name: release
+
+# push a tag such as v0.1.0 to publish; see CONTRIBUTING.md
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends \
+            libmpv-dev libcurl4-openssl-dev pkg-config tmux python3
+      - name: the tag, the Makefile and the changelog must agree
+        run: |
+          v=${GITHUB_REF_NAME#v}
+          grep -qx "VERSION = $v" Makefile
+          awk -v v="$v" '/^## /{on = index($0, "## " v " ") == 1; next} on' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md
+      - run: make dist
+      - name: build and test what is being shipped
+        run: |
+          mkdir unpacked
+          tar -xzf hum-*.tar.gz -C unpacked --strip-components=1
+          make -C unpacked hum check
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum hum-*.tar.gz > "hum-${GITHUB_REF_NAME#v}.sha256"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "hum ${GITHUB_REF_NAME#v}" \
+            --notes-file notes.md hum-*.tar.gz hum-*.sha256

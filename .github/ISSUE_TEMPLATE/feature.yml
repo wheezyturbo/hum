@@ -1,0 +1,10 @@
+name: Idea
+description: Something hum should do
+labels: [enhancement]
+body:
+  - type: textarea
+    attributes:
+      label: What do you want to do
+      description: The situation rather than the solution. hum stays small, so say why config.h or a script around `hum -c` isn't enough.
+    validations:
+      required: true

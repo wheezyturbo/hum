@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+"""Stand-in for yt-dlp: answers the three ways hum and mpv call it."""
+import json, os, sys
+
+args, tmp = sys.argv[1:], os.environ["HUM_TMP"]
+vid = args[-1].split("=")[-1]
+with open(tmp + "/ytdlp.log", "a") as f:
+    f.write(" ".join(args) + "\n")
+if os.path.exists(tmp + "/unavailable"):
+    sys.exit("ERROR: [youtube] %s: Video unavailable" % vid)
+url = "http://127.0.0.1:18099/audio?" + vid
+if "--print" in args:
+    print("test agent\t" + (url + "expired" if os.path.exists(tmp + "/expired") else url))
+elif "-x" in args:
+    open(args[args.index("-o") + 1] % {"title": "Saved", "id": vid, "ext": "opus"}, "w").close()
+else:
+    fmt = {"format_id": "0", "url": url, "ext": "wav", "acodec": "pcm", "vcodec": "none", "protocol": "http"}
+    print(json.dumps(dict(fmt, id=vid, title="stand-in", extractor="test", webpage_url=args[-1], formats=[fmt])))

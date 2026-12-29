@@ -1,0 +1,73 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: linux, ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: gcc, cc: gcc, cflags: "-Os" }
+          - { name: clang, cc: clang, cflags: "-Os" }
+          - { name: sanitizers, cc: gcc, cflags: "-g -O1 -fsanitize=address,undefined" }
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends \
+            libmpv-dev libcurl4-openssl-dev pkg-config tmux python3 clang
+      - run: make CC=${{ matrix.cc }} CFLAGS="-std=c99 -Wall -Wextra -Wno-unused-parameter -Werror ${{ matrix.cflags }}" hum check
+
+  arch:
+    name: arch, newest mpv
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+    timeout-minutes: 15
+    steps:
+      - run: pacman -Syu --noconfirm --needed base-devel git mpv curl tmux python
+      - uses: actions/checkout@v7
+      - run: make hum check
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      HUM_LOCALE: en_US.UTF-8
+    steps:
+      - uses: actions/checkout@v7
+      - run: brew install mpv pkgconf tmux
+      - run: make hum check
+
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends shellcheck mandoc python3
+      - run: shellcheck tests/run.sh
+      - run: mandoc -T lint -W warning hum.1
+      - run: python3 -m py_compile tests/server.py tests/bin/yt-dlp
+      - name: install and uninstall leave nothing behind
+        run: |
+          sudo apt-get install -qy --no-install-recommends libmpv-dev libcurl4-openssl-dev pkg-config
+          make install DESTDIR="$PWD/root" && ./root/usr/local/bin/hum -v
+          make uninstall DESTDIR="$PWD/root" && test -z "$(find root -type f)"
