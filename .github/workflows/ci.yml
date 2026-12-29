@@ -43,19 +43,6 @@ jobs:
       - uses: actions/checkout@v7
       - run: make hum check
 
-  macos:
-    # arm64 machines were unavailable for long stretches; Intel ones are not
-    runs-on: macos-15-intel
-    timeout-minutes: 30
-    env:
-      HOMEBREW_NO_AUTO_UPDATE: 1
-      HOMEBREW_NO_INSTALL_CLEANUP: 1
-      HUM_LOCALE: en_US.UTF-8
-    steps:
-      - uses: actions/checkout@v7
-      - run: brew install mpv pkgconf tmux
-      - run: make hum check
-
   lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

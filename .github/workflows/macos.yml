@@ -1,0 +1,28 @@
+name: macos
+
+# apart from ci because GitHub's macOS machines can take very long to start
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      HUM_LOCALE: en_US.UTF-8
+    steps:
+      - uses: actions/checkout@v7
+      - run: brew install mpv pkgconf tmux
+      - run: make hum check
