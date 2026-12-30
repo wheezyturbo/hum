@@ -4,6 +4,7 @@
 
 - Mouse: click, double click, right click, drag and wheel. `:mouse` turns it off, and hum remembers that
 - When YouTube asks for a bot check, hum says so and stops instead of trying more songs
+- Far fewer requests to YouTube: a song takes one instead of about six, the next song is looked up shortly before its turn rather than at once, skipping quickly only looks up the song you stop at, and links are reused for five hours
 
 ## 0.1.0 (2026-12-29)
 

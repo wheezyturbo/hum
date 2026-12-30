@@ -44,6 +44,7 @@ t() {
 	done
 	echo "ok   $what"
 }
+looked()  { grep -c -- "watch?v=$1" "$HUM_TMP/ytdlp.log"; }
 launch() {
 	tmux -L "$sock" -f /dev/null new-session -d -s hum -x 130 -y 36 \
 		"./hum -o ao=null 2>'$HUM_TMP/err'; echo exit \$? >>'$HUM_TMP/err'; sleep 600"
@@ -55,6 +56,10 @@ clean()  { ! grep -E 'runtime error|Sanitizer' "$HUM_TMP/err"; }
 for i in 1 2 3 4 5; do
 	printf 'five%07d\tSong %d\tArtist %d\tAlbum\t4:00\n' $i $i $i
 done > "$XDG_DATA_HOME/hum/playlists/five.tsv"
+
+for i in 1 2 3 4 5 6 7; do
+	printf 'fresh%06d\tFresh %d\tArtist\tAlbum\t4:00\n' $i $i
+done > "$XDG_DATA_HOME/hum/playlists/alt.tsv"
 
 launch
 t "home loads" shows "Someone & Co"
@@ -81,7 +86,10 @@ t "playlist opens" shows "Song 5"
 c 3 open
 t "enter plays from the cursor" plays "Song 3 - Artist 3"
 t "and queues the whole list" queued "Song 1,Song 2,Song 3,Song 4,Song 5,"
-t "the next link is fetched early" grep -q -- "--print.*five0000004" "$HUM_TMP/ytdlp.log"
+sleep 1.2
+t "but only this song is looked up" [ "$(looked five)" = 1 ]
+c "seek 3:35"
+t "the next one is, shortly before its turn" grep -q -- "--print.*five0000004" "$HUM_TMP/ytdlp.log"
 sleep 0.5
 c next
 t "next" plays "Song 4 - Artist 4"
@@ -89,6 +97,7 @@ c pause
 t "pause" sh -c "grep -q ‖ '$rt/hum/now'"
 c pause prev
 t "previous" plays "Song 3 - Artist 3"
+t "links are reused" [ "$(looked five0000003)" = 1 ]
 
 c "tab queue" 5 delete
 t "delete" queued "Song 1,Song 2,Song 3,Song 4,"
@@ -123,18 +132,34 @@ c w
 t "download" sh -c "ls '$HOME/Music/hum' | grep -q 'five.*opus'"
 rm -rf "$HOME/Music"
 
+c "tab library" back
+keys /; keys -l alt; keys Enter; keys Enter
+t "find and open" shows "7 Fresh 7"
 touch "$HUM_TMP/expired"
-c clear undo top open
-sleep 1
+c 1 open
+t "first song" plays "Fresh 1 - Artist"
+c "seek 3:35"
+t "looked up ahead" [ "$(sleep 1; looked fresh000002)" = 1 ]
 c next
-t "an expired link is fetched again" plays "Song 1 - Artist 1"
+t "an expired link is fetched again" plays "Fresh 2 - Artist"
 rm "$HUM_TMP/expired"
+sleep 1
+c next next next
+t "skipping lands on the last song" plays "Fresh 5 - Artist"
+t "without looking up the ones between" [ "$(looked fresh000004)" = 0 ]
+sleep 1
+touch "$HUM_TMP/noquick"
+c 6 open
+t "the full lookup steps in when the quick one finds nothing" plays "Fresh 6 - Artist"
+rm "$HUM_TMP/noquick"
+sleep 1
 touch "$HUM_TMP/unavailable"
-c "tab queue" bottom open
+c next
 t "yt-dlp's errors are shown" shows "Video unavailable"
 rm "$HUM_TMP/unavailable"
+sleep 1
 touch "$HUM_TMP/bot"
-c "tab queue" 2 open
+c "tab queue" 4 open
 t "a bot check is explained" shows "wants a bot check"
 before=$(wc -l < "$HUM_TMP/ytdlp.log")
 sleep 2

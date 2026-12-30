@@ -36,6 +36,12 @@
 #ifndef API
 #define API "https://youtubei.googleapis.com/youtubei/v1/"
 #endif
+/* Ask for the stream with a single request, through a client that needs neither
+ * token nor script and that yt-dlp uses by default anyway. Its full routine
+ * takes about six requests; hum falls back to it when this finds nothing. */
+#ifndef QUICK
+#define QUICK "youtube:player_client=visionos;player_skip=webpage,configs,initial_data,js"
+#endif
 #define WATCH "https://www.youtube.com/watch?v="
 
 enum { Norm, Bold, Dim, Faint, Heading, Accent, AccentB, Error };   /* styles */
@@ -97,9 +103,12 @@ static Item now;                 /* what is playing, independent of the queue */
 static int hasnow, loaded, paused, buffering, muted, repeat, fails, wantnext, radioing;
 static double pos, dur, startpos, askedpos;   /* askedpos: startpos given to mpv */
 static float speed = 1;
-static char *preid, *preurl, *preua;   /* stream resolved ahead of time */
-static time_t pretime, sleepat, botat;  /* botat: when YouTube last asked for a bot check */
-static int usedpre;
+static char *lookid;             /* song waited for right now */
+static char *preid;              /* song last looked up ahead of time */
+static struct { char *id, *url, *ua; time_t at; } links[64];   /* streams already looked up */
+static long loadat, lastlook;    /* ms: put off lookup; time of the last one */
+static time_t sleepat, botat;  /* botat: when YouTube last asked for a bot check */
+static int usedpre, prebusy;
 
 static Line *ly;
 static int nly, lytimed, lyoff;
@@ -742,7 +751,7 @@ static const struct { const char *name, *par; } filters[] = {
 	{ "videos",    "EgWKAQIQAWoMEA4QChADEAQQCRAF" },
 };
 
-/* run argv, return stdout (or stderr when errs) */
+/* run argv, return stderr when errs is 1, both outputs when 2, else stdout */
 static char *
 capture(char *const argv[], int errs, int *status)
 {
@@ -761,8 +770,11 @@ capture(char *const argv[], int errs, int *status)
 	fcntl(p[1], F_SETFD, FD_CLOEXEC);
 	posix_spawn_file_actions_init(&fa);
 	posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
-	posix_spawn_file_actions_addopen(&fa, errs ? 1 : 2, "/dev/null", O_WRONLY, 0);
 	posix_spawn_file_actions_adddup2(&fa, p[1], errs ? 2 : 1);
+	if (errs == 2)
+		posix_spawn_file_actions_adddup2(&fa, p[1], 1);
+	else
+		posix_spawn_file_actions_addopen(&fa, errs ? 1 : 2, "/dev/null", O_WRONLY, 0);
 	n = posix_spawnp(&pid, argv[0], &fa, NULL, argv, environ);
 	posix_spawn_file_actions_destroy(&fa);
 	close(p[1]);
@@ -833,17 +845,18 @@ static void
 resolvejob(Job *job)
 {
 	int st;
-	char *url = fmt(WATCH "%s", job->a), *s, *t;
+	char *url = fmt(WATCH "%s", job->a), *s;
 	char *argv[] = { (char *)ytdlp, "--no-warnings", "--no-playlist", "-f", (char *)format,
+		"--extractor-args", QUICK,
 		"--print", "%(http_headers.User-Agent)s\t%(url)s", url, NULL };
-	if ((s = capture(argv, 0, &st)) && !st && (t = strchr(s, '\t'))) {
-		*t++ = 0;
-		t[strcspn(t, "\r\n")] = 0;
-		if (starts(t, "http")) {
-			job->out = sdup(t);
-			job->title = sdup(s);
-		}
-	}
+	s = capture(argv, 2, &st);
+	for (char *p = s, *l, *t; (l = strsep(&p, "\r\n")); )
+		if (!st && !job->out && (t = strstr(l, "\thttp"))) {
+			*t = 0;
+			job->out = sdup(t + 1);
+			job->title = sdup(l);
+		} else if (strstr(l, "not a bot"))
+			set(&job->err, sdup(l));
 	free(s);
 	free(url);
 }
@@ -1140,14 +1153,56 @@ radio(int thenplay)
 	start(JRadio, 0, 0, seed, NULL);
 }
 
+static long
+ms(void)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec * 1000L + t.tv_nsec / 1000000;
+}
+
+/* Each lookup costs YouTube half a dozen requests, and it blocks people who
+ * make many, so remember them. Links work for about six hours. */
+static int
+link_(const char *id)
+{
+	for (size_t i = 0; i < LEN(links); i++)
+		if (eq(links[i].id, id) && time(NULL) - links[i].at < 5 * 3600)
+			return i;
+	return -1;
+}
+
+static void
+addlookup(const char *id, const char *url, const char *ua)
+{
+	static size_t next;
+	int i = link_(id);
+	if (i < 0)
+		i = next++ % LEN(links);
+	set(&links[i].id, sdup(id));
+	set(&links[i].url, sdup(url));
+	set(&links[i].ua, sdup(ua));
+	links[i].at = time(NULL);
+}
+
+static char *localfile(const char *);
+
+/* look up the next song shortly before it is due, so skipping costs nothing */
 static void
 prefetch(void)
 {
 	int n = cur + 1;
-	if (n >= Q.n || eq(preid, Q.v[n].id) || time(NULL) - botat < 300)
+	char *f;
+	if (!loaded || paused || dur <= 0 || dur - pos > 30 || n >= Q.n || repeat == RepOne ||
+	    eq(preid, Q.v[n].id) || time(NULL) - botat < 300)
 		return;
 	set(&preid, sdup(Q.v[n].id));
-	set(&preurl, NULL);
+	prebusy = 0;
+	if ((f = localfile(preid)) || link_(preid) >= 0) {
+		free(f);
+		return;
+	}
+	prebusy = 1;
 	start(JResolve, 0, 0, preid, NULL);
 }
 
@@ -1202,19 +1257,40 @@ static void
 load(int force)
 {
 	char *file = localfile(now.id), *url;
-	int fresh = eq(preid, now.id) && preurl && time(NULL) - pretime < 3600;
+	int l = force ? -1 : link_(now.id);
 	char st[32];
 
-	usedpre = !file && fresh && !force;
-	url = file ? sdup(file) : usedpre ? sdup(preurl) : fmt("ytdl://" WATCH "%s", now.id);
+	*mpverr = 0;
+	loaded = 0;
+	loadat = 0;
+	usedpre = !file && l >= 0;
+	if (!file && l < 0) {
+		if (!force && ms() - lastlook < 1000 && !eq(lookid, now.id)) {    /* skipping along: wait for the song that stays */
+			const char *halt[] = { "stop", NULL };
+			mpv_command_async(mpv, 0, halt);
+			loadat = ms() + 700;
+			return;
+		}
+		lastlook = ms();
+		if (!force) {
+			const char *halt[] = { "stop", NULL };
+			mpv_command_async(mpv, 0, halt);
+			if (!eq(lookid, now.id)) {
+				set(&lookid, sdup(now.id));
+				if (!eq(preid, now.id) || !prebusy)
+					start(JResolve, 0, 0, now.id, NULL);
+			}
+			return;
+		}
+	}
+	set(&lookid, NULL);
+	url = file ? sdup(file) : usedpre ? sdup(links[l].url) : fmt("ytdl://" WATCH "%s", now.id);
 	const char *cmd[] = { "loadfile", url, "replace", NULL };
 	snprintf(st, sizeof st, "%.2f", startpos);
 	mpv_set_property_string(mpv, "start", startpos > 0 ? st : "none");
-	mpv_set_property_string(mpv, "user-agent", usedpre && preua ? preua : "libmpv");
+	mpv_set_property_string(mpv, "user-agent", usedpre && links[l].ua ? links[l].ua : "libmpv");
 	mpv_set_property_string(mpv, "force-media-title", now.title);
 	mpv_set_property_string(mpv, "pause", paused ? "yes" : "no");
-	*mpverr = 0;
-	loaded = 0;
 	askedpos = startpos;
 	mpv_command_async(mpv, 0, cmd);
 	free(url);
@@ -1250,7 +1326,8 @@ stop(void)
 {
 	const char *cmd[] = { "stop", NULL };
 	mpv_command_async(mpv, 0, cmd);
-	hasnow = loaded = 0;
+	hasnow = loaded = loadat = 0;
+	set(&lookid, NULL);
 	cur = -1;
 	itemfree(&now);
 }
@@ -1318,6 +1395,16 @@ needlyrics(void)
 	set(&lyerr, NULL);
 	lybusy = 1;
 	start(JLyrics, 0, 0, lyid, NULL);
+}
+
+static void
+botcheck(void)
+{
+	/* YouTube distrusts this network: more requests make that worse */
+	botat = time(NULL);
+	loaded = fails = 0;
+	paused = 1;
+	say(1, "YouTube wants a bot check from your network. Try later, or see the README");
 }
 
 /* ---- results ---- */
@@ -1421,11 +1508,21 @@ finish(Job *j)
 			set(&lyid, NULL);    /* allow another try */
 		break;
 	case JResolve:
-		if (eq(preid, j->a)) {
-			set(&preurl, sdup(j->out));
-			set(&preua, sdup(j->title));
-			pretime = time(NULL);
-		}
+		if (j->out)
+			addlookup(j->a, j->out, j->title);
+		if (eq(j->a, preid))
+			prebusy = 0;
+		if (j->err)
+			botat = time(NULL);
+		if (!eq(j->a, lookid))
+			break;
+		set(&lookid, NULL);
+		if (!hasnow || !eq(j->a, now.id))
+			break;
+		if (j->err)
+			botcheck();
+		else
+			load(!j->out);
 		break;
 	case JDownload:
 		say(!!j->err, "%s", j->err ? j->err : j->out);
@@ -1479,6 +1576,14 @@ mpvevents(void)
 				run(s);
 			}
 			startpos = 0;
+			if (!usedpre) {          /* keep what yt-dlp found */
+				char *u = mpv_get_property_string(mpv, "stream-open-filename");
+				char *ua = mpv_get_property_string(mpv, "user-agent");
+				if (starts(u, "http") || starts(u, "edl://"))
+					addlookup(now.id, u, ua);
+				mpv_free(u);
+				mpv_free(ua);
+			}
 			mpv_set_property_string(mpv, "start", "none");
 			remember();
 			lookahead();
@@ -1490,18 +1595,16 @@ mpvevents(void)
 				advance(1);
 			else if (f->reason == MPV_END_FILE_REASON_ERROR) {
 				if (usedpre) {   /* stale link: ask yt-dlp again */
-					set(&preid, NULL);
+					int l = link_(now.id);
+					if (l >= 0)
+						set(&links[l].id, NULL);
 					startpos = pos;
 					load(1);
 					continue;
 				}
 				loaded = 0;
 				if (strstr(mpverr, "not a bot")) {
-					/* it distrusts this network: more requests make that worse */
-					botat = time(NULL);
-					fails = 0;
-					paused = 1;
-					say(1, "YouTube wants a bot check from your network. Try later, or see the README");
+					botcheck();
 					continue;
 				}
 				say(1, "can't play %s: %s", now.title, *mpverr ? mpverr : mpv_error_string(f->error));
@@ -3058,12 +3161,11 @@ wheel(int d)
 static void
 mouseevent(int b, int x, int y, int down)
 {
-	static struct timespec last;
+	static long last;
 	static int lastrow = -1, bar;
 	int motion = b & 32, btn = b & 3;
 	Zone *z = NULL;
 	View *v = top();
-	struct timespec t;
 
 	if (b & 64) {
 		if (!prompting && down && btn < 2) {
@@ -3129,16 +3231,15 @@ mouseevent(int b, int x, int y, int down)
 		dragpos = z->arg * (x - z->x + 0.5) / z->w;
 		break;
 	case ZRow:
-		clock_gettime(CLOCK_MONOTONIC, &t);
 		visual = -1;
 		if (lastrow == z->arg && v->sel == z->arg &&
-		    (t.tv_sec - last.tv_sec) * 1000 + (t.tv_nsec - last.tv_nsec) / 1000000 < 400) {
+		    ms() - last < 400) {
 			lastrow = -1;
 			c_open("");
 			break;
 		}
 		v->sel = pressrow = lastrow = z->arg;
-		last = t;
+		last = ms();
 		break;
 	}
 }
@@ -3471,6 +3572,11 @@ main(int argc, char *argv[])
 				suggest();
 		}
 		mpvevents();
+		if (loadat && ms() >= loadat) {
+			lastlook = 0;
+			load(0);
+		}
+		prefetch();
 		if (fd[2].revents)
 			readfifo();
 		if (sleepat && time(NULL) >= sleepat) {
