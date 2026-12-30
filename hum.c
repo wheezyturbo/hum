@@ -106,7 +106,7 @@ static float speed = 1;
 static char *lookid;             /* song waited for right now */
 static char *preid;              /* song last looked up ahead of time */
 static struct { char *id, *url, *ua; time_t at; } links[64];   /* streams already looked up */
-static long loadat, lastlook;    /* ms: put off lookup; time of the last one */
+static long loadat, lastlook, playedat;  /* ms: put off lookup, last lookup, track began */
 static time_t sleepat, botat;  /* botat: when YouTube last asked for a bot check */
 static int usedpre, prebusy;
 
@@ -1186,14 +1186,17 @@ addlookup(const char *id, const char *url, const char *ua)
 }
 
 static char *localfile(const char *);
+static int seconds(const char *);
 
 /* look up the next song shortly before it is due, so skipping costs nothing */
 static void
 prefetch(void)
 {
 	int n = cur + 1;
+	/* newer mpv's first guess at the length can be far too short */
+	double len = MAX(dur, seconds(now.dur));
 	char *f;
-	if (!loaded || paused || dur <= 0 || dur - pos > 30 || n >= Q.n || repeat == RepOne ||
+	if (!loaded || paused || ms() - playedat < 3000 || len <= 0 || len - pos > 30 || n >= Q.n || repeat == RepOne ||
 	    eq(preid, Q.v[n].id) || time(NULL) - botat < 300)
 		return;
 	set(&preid, sdup(Q.v[n].id));
@@ -1569,6 +1572,7 @@ mpvevents(void)
 			if (!hasnow)
 				continue;
 			loaded = 1;
+			playedat = ms();
 			fails = 0;
 			if (startpos != askedpos) {      /* sought while loading */
 				char s[32];

@@ -37,6 +37,7 @@ t() {
 			echo "FAIL $what"
 			screen
 			now
+			tail -4 "$HUM_TMP/ytdlp.log"
 			fails=$((fails + 1))
 			return
 		fi
@@ -45,6 +46,7 @@ t() {
 	echo "ok   $what"
 }
 looked()  { grep -c -- "watch?v=$1" "$HUM_TMP/ytdlp.log"; }
+once()    { [ "$(looked "$1")" = "$2" ]; }     # song or prefix, times looked up
 launch() {
 	tmux -L "$sock" -f /dev/null new-session -d -s hum -x 130 -y 36 \
 		"./hum -o ao=null 2>'$HUM_TMP/err'; echo exit \$? >>'$HUM_TMP/err'; sleep 600"
@@ -86,8 +88,8 @@ t "playlist opens" shows "Song 5"
 c 3 open
 t "enter plays from the cursor" plays "Song 3 - Artist 3"
 t "and queues the whole list" queued "Song 1,Song 2,Song 3,Song 4,Song 5,"
-sleep 1.2
-t "but only this song is looked up" [ "$(looked five)" = 1 ]
+sleep 4
+t "but only this song is looked up" once five 1
 c "seek 3:35"
 t "the next one is, shortly before its turn" grep -q -- "--print.*five0000004" "$HUM_TMP/ytdlp.log"
 sleep 0.5
@@ -97,7 +99,7 @@ c pause
 t "pause" sh -c "grep -q ‖ '$rt/hum/now'"
 c pause prev
 t "previous" plays "Song 3 - Artist 3"
-t "links are reused" [ "$(looked five0000003)" = 1 ]
+t "links are reused" once five0000003 1
 
 c "tab queue" 5 delete
 t "delete" queued "Song 1,Song 2,Song 3,Song 4,"
@@ -139,14 +141,14 @@ touch "$HUM_TMP/expired"
 c 1 open
 t "first song" plays "Fresh 1 - Artist"
 c "seek 3:35"
-t "looked up ahead" [ "$(sleep 1; looked fresh000002)" = 1 ]
+t "looked up ahead" once fresh000002 1
 c next
 t "an expired link is fetched again" plays "Fresh 2 - Artist"
 rm "$HUM_TMP/expired"
 sleep 1
 c next next next
 t "skipping lands on the last song" plays "Fresh 5 - Artist"
-t "without looking up the ones between" [ "$(looked fresh000004)" = 0 ]
+t "without looking up the ones between" once fresh000004 0
 sleep 1
 touch "$HUM_TMP/noquick"
 c 6 open
