@@ -25,4 +25,5 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: brew install mpv pkgconf tmux
-      - run: make hum check
+      # libarchive, which mpv needs, is hidden from pkg-config by Homebrew
+      - run: PKG_CONFIG_PATH="$(brew --prefix libarchive)/lib/pkgconfig" make hum check

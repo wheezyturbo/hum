@@ -14,6 +14,7 @@ and yt-dlp; no curses, no daemon, no config parser.
     # Arch            pacman -S mpv curl yt-dlp ffmpeg
     # Debian/Ubuntu   apt install libmpv-dev libcurl4-openssl-dev pkg-config ffmpeg
     # macOS           brew install mpv curl yt-dlp pkg-config ffmpeg   (untested)
+    # and there:      export PKG_CONFIG_PATH=$(brew --prefix libarchive)/lib/pkgconfig
     make && sudo make install
 
 Get yt-dlp from its own releases or `pipx install 'yt-dlp[default]'` if your
