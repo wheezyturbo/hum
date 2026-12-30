@@ -40,6 +40,7 @@
 
 enum { Norm, Bold, Dim, Faint, Heading, Accent, AccentB, Error };   /* styles */
 enum { SelBg = 0x40, VisBg = 0x80, StyleMask = 0x3f };
+enum { ZCmd, ZRow, ZNext, ZBar, ZFilter, ZSug };              /* what a click hits */
 enum { SideOff, SideQueue, SideLyrics, SideLast };
 enum { Home, Search, Queue, Library, Lyrics, NTab };
 enum { Head, Song, Page, File, Info };                     /* item kinds */
@@ -78,6 +79,8 @@ typedef struct {                 /* work for a thread, then its result */
 
 typedef struct { char s[20]; uint8_t n, w, st; } Cell;
 
+typedef struct { int y, x, w, kind, arg; const char *cmd; } Zone;   /* clickable */
+
 typedef struct { const char *name; void (*fn)(const char *); const char *help; } Cmd;
 
 #include "config.h"
@@ -95,7 +98,7 @@ static int hasnow, loaded, paused, buffering, muted, repeat, fails, wantnext, ra
 static double pos, dur, startpos, askedpos;   /* askedpos: startpos given to mpv */
 static float speed = 1;
 static char *preid, *preurl, *preua;   /* stream resolved ahead of time */
-static time_t pretime, sleepat;
+static time_t pretime, sleepat, botat;  /* botat: when YouTube last asked for a bot check */
 static int usedpre;
 
 static Line *ly;
@@ -118,6 +121,10 @@ static volatile sig_atomic_t resized = 1, quitsig;
 
 static Cell *scr, *old;
 static int W, H;
+
+static Zone zones[512];           /* rebuilt by every draw */
+static int nzones, mouse = 1, pressrow = -1;
+static double dragpos = -1;       /* progress bar being dragged */
 
 static void run(const char *);
 static void play(int, double);
@@ -1060,7 +1067,7 @@ filechanged(const char *path)
 static void
 more(View *v)
 {
-	if (!v || !v->cont || v->loading || v->sel < v->l.n - 15)
+	if (!v || !v->cont || v->loading || MAX(v->sel, v->top + H - 9) < v->l.n - 15)
 		return;
 	v->loading = 1;
 	start(JCont, v->id, ThenShow, v->browse, v->cont);
@@ -1137,7 +1144,7 @@ static void
 prefetch(void)
 {
 	int n = cur + 1;
-	if (n >= Q.n || eq(preid, Q.v[n].id))
+	if (n >= Q.n || eq(preid, Q.v[n].id) || time(NULL) - botat < 300)
 		return;
 	set(&preid, sdup(Q.v[n].id));
 	set(&preurl, NULL);
@@ -1489,6 +1496,14 @@ mpvevents(void)
 					continue;
 				}
 				loaded = 0;
+				if (strstr(mpverr, "not a bot")) {
+					/* it distrusts this network: more requests make that worse */
+					botat = time(NULL);
+					fails = 0;
+					paused = 1;
+					say(1, "YouTube wants a bot check from your network. Try later, or see the README");
+					continue;
+				}
 				say(1, "can't play %s: %s", now.title, *mpverr ? mpverr : mpv_error_string(f->error));
 				if (++fails < 3 && cur + 1 < Q.n)
 					play(cur + 1, 0);
@@ -2219,16 +2234,18 @@ c_search(const char *a)
 }
 
 static void
-c_filter(const char *a)
+setfilter(int f)
 {
 	View *v = depth[Search] ? tabs[Search][0] : NULL;
 	if (tab != Search || !v || !v->query || depth[Search] > 1)
 		return;
-	filter = (filter + 1) % LEN(filters);
+	filter = f % LEN(filters);
 	char *q = sdup(v->query);
 	search(q);
 	free(q);
 }
+
+static void c_filter(const char *a) { setfilter(filter + 1); }
 
 static void
 suggest(void)
@@ -2294,6 +2311,22 @@ static void c_redraw(const char *a) { resized = 1; }
 static void c_quit(const char *a) { running = 0; }
 
 static void
+setmouse(int on)
+{
+	/* clicks, drags and the wheel, in the SGR format */
+	fputs(on ? "\033[?1000h\033[?1002h\033[?1006h" : "\033[?1006l\033[?1002l\033[?1000l", stdout);
+	fflush(stdout);
+}
+
+static void
+c_mouse(const char *a)
+{
+	mouse = !mouse;
+	setmouse(mouse);
+	say(0, "mouse %s", mouse ? "on" : "off");
+}
+
+static void
 c_set(const char *a)                     /* any mpv property */
 {
 	char k[64], v[256];
@@ -2333,7 +2366,7 @@ static const Cmd cmds[] = {
 	{ "sleep", c_sleep, "pause after N minutes, 0 cancels" },
 	{ "clear", c_clear, "empty the queue" }, { "side", c_side, "side pane: up next, lyrics, off" },
 	{ "set", c_set, "set an mpv property" }, { "redraw", c_redraw, "redraw" },
-	{ "help", c_help, "this list" }, { "q", c_quit, "quit" },
+	{ "mouse", c_mouse, "mouse on or off" }, { "help", c_help, "this list" }, { "q", c_quit, "quit" },
 };
 
 static void
@@ -2450,6 +2483,13 @@ width(const char *s)
 }
 
 static int putr(int y, int x, int st, const char *s) { return put(y, x - width(s), W, st, s); }
+
+static void
+zone(int y, int x, int w, int kind, int arg, const char *cmd)
+{
+	if (nzones < (int)LEN(zones))
+		zones[nzones++] = (Zone){ y, x, w, kind, arg, cmd };
+}
 
 static void
 flush(void)
@@ -2597,8 +2637,11 @@ drawlist(View *v, int y, int x, int w, int h)
 			put(y, x + 2, w - 4, Dim, "The queue is empty. Press s to search, a to add songs.");
 		return;
 	}
-	for (int i = 0; i < h && v->top + i < v->l.n; i++)
+	for (int i = 0; i < h && v->top + i < v->l.n; i++) {
 		drawrow(v, v->top + i, y + i, x, w);
+		if (v->l.v[v->top + i].kind != Head)
+			zone(y + i, x, w, ZRow, v->top + i, NULL);
+	}
 	if (v->l.n > h) {
 		int th = MAX(h * h / v->l.n, 1), ty = (h - th) * v->top / (v->l.n - h);
 		for (int i = 0; i < th; i++)
@@ -2701,6 +2744,8 @@ drawside(int y, int x, int w, int h)
 		if (Q.v[i].dur)
 			putr(r, x + w, Faint, Q.v[i].dur);
 		put(r + 1, x, w, Dim, Q.v[i].artist);
+		zone(r, x, w, ZNext, i, NULL);
+		zone(r + 1, x, w, ZNext, i, NULL);
 	}
 }
 
@@ -2719,10 +2764,13 @@ drawplayer(int y)
 	if (speed != 1)
 		n += snprintf(r + n, sizeof r - n, "%gx   ", speed);
 	snprintf(r + n, sizeof r - n, muted ? "muted" : "vol %d", volume);
-	right -= putr(y, right, Dim, r) + 3;
+	int rw = putr(y, right, Dim, r), vw = strlen(strrchr(r, ' ') && !muted ? strrchr(r, ' ') - 3 : "muted");
+	zone(y, right - vw, vw, ZCmd, 0, "mute");
+	right -= rw + 3;
 	if (hasnow) {
 		if (indexof(&fav, now.id) >= 0)
 			put(y, right -= 1, 1, Accent, "♥"), right -= 2;
+		zone(y, 0, right, ZCmd, 0, "pause");
 		x += put(y, x, 1, Accent, !loaded && !paused ? spinner() : buffering ? spinner() : paused ? "‖" : "▶") + 1;
 		x += put(y, x, right - x, Bold, now.title) + 2;
 		if (now.artist && x < right)
@@ -2730,7 +2778,8 @@ drawplayer(int y)
 		if (now.album && x + 4 < right)
 			put(y, x, right - x, Faint, now.album);
 	}
-	clock_(a, sizeof a, pos);
+	double at = dragpos >= 0 ? dragpos : pos;
+	clock_(a, sizeof a, at);
 	double len = dur > 0 ? dur : hasnow ? seconds(now.dur) : 0;
 	clock_(b, sizeof b, len);
 	y++;
@@ -2739,7 +2788,9 @@ drawplayer(int y)
 	putr(y, W - 2, hasnow ? Dim : Faint, b);
 	int bx = 2 + la + 2, bw = W - 2 - width(b) - 2 - bx;
 	/* half cell steps: ━ then ╸ */
-	int half = len > 0 ? (int)(CLAMP(pos / len, 0, 1) * bw * 2) : 0;
+	int half = len > 0 ? (int)(CLAMP(at / len, 0, 1) * bw * 2) : 0;
+	if (hasnow)
+		zone(y, bx, bw, ZBar, (int)len, NULL);
 	for (int i = 0; i < bw; i++)
 		if (i * 2 + 1 < half)       put(y, bx + i, 1, Accent, "━");
 		else if (i * 2 < half)      put(y, bx + i, 1, Accent, "╸");
@@ -2754,6 +2805,7 @@ draw(void)
 	int x = 2, sw = side && W >= sidemin && tab != Lyrics ? sidewidth : 0;
 	int lw = W - 2 - (sw ? sw + 5 : 0), y = 4, h = H - y - 5;
 
+	nzones = 0;
 	for (int i = 0; i < W * H; i++)
 		scr[i] = (Cell){ " ", 1, 1, 0 };
 	if (W < 30 || H < 12) {
@@ -2762,6 +2814,8 @@ draw(void)
 		return;
 	}
 	for (int t = 0; t < NTab; t++) {
+		static const char *go[] = { "tab home", "tab search", "tab queue", "tab library", "tab lyrics" };
+		zone(0, x - 1, strlen(tabname[t]) + 2, ZCmd, 0, go[t]);
 		x += put(0, x, W - x, t == tab ? AccentB : Dim, tabname[t]);
 		if (t == Queue && Q.n) {
 			snprintf(s, sizeof s, " %d", Q.n);
@@ -2769,8 +2823,10 @@ draw(void)
 		}
 		x += 3;
 	}
-	if (x < W - 5)
+	if (x < W - 5) {
 		putr(0, W - 2, Faint, "? keys");
+		zone(0, W - 8, 6, ZCmd, 0, "help");
+	}
 	if (tab == Lyrics)
 		drawlyrics(2, MAX((W - 76) / 2, 2), MIN(76, W - 4), H - 7, 1);
 	else if (v) {
@@ -2778,8 +2834,11 @@ draw(void)
 		if (v->query && depth[tab] == 1) {
 			x += 3;
 			for (size_t i = 0; i < LEN(filters); i++)
-				if (x < lw)
-					x += put(2, x, lw - x, (int)i == filter ? Accent : Faint, filters[i].name) + 2;
+				if (x < lw) {
+					int n = put(2, x, lw - x, (int)i == filter ? Accent : Faint, filters[i].name);
+					zone(2, x, n, ZFilter, i, NULL);
+					x += n + 2;
+				}
 		} else if (isprog(v) && Q.n) {
 			long t = 0;
 			for (int i = MAX(cur, 0); i < Q.n; i++)
@@ -2814,6 +2873,7 @@ draw(void)
 			int r = y - 1 - k + i, bg = i == sugsel ? VisBg : SelBg;
 			for (int c = 0; c < bw; c++)
 				put(r, 2 + c, 1, bg, " ");
+			zone(r, 2, bw, ZSug, i, NULL);
 			put(r, 4, bw - 4, (i == sugsel ? AccentB : Norm) | bg, sug.v[i].title);
 		}
 	} else if (*msg)
@@ -2976,6 +3036,114 @@ key(const char *k)
 }
 
 static void
+wheel(int d)
+{
+	View *v = top();
+	int h = listh();
+	if (tab == Lyrics) {
+		lyoff += d;
+		return;
+	}
+	if (!v || !v->l.n)
+		return;
+	v->top = CLAMP(v->top + d, 0, MAX(v->l.n - h, 0));
+	v->sel = CLAMP(v->sel, v->top, MIN(v->top + h, v->l.n) - 1);
+	while (d < 0 && v->sel > v->top && v->l.v[v->sel].kind == Head)
+		v->sel--;
+	fixsel(v);
+	more(v);
+}
+
+/* b: button and flags as sent by the terminal; x, y from 0 */
+static void
+mouseevent(int b, int x, int y, int down)
+{
+	static struct timespec last;
+	static int lastrow = -1, bar;
+	int motion = b & 32, btn = b & 3;
+	Zone *z = NULL;
+	View *v = top();
+	struct timespec t;
+
+	if (b & 64) {
+		if (!prompting && down && btn < 2) {
+			if (y >= H - 5)
+				run(btn ? "vol -5" : "vol +5");
+			else
+				wheel(btn ? 3 : -3);
+		}
+		return;
+	}
+	/* later zones are drawn on top */
+	for (int i = 0; i < nzones; i++)
+		if (y == zones[i].y && x >= zones[i].x && x < zones[i].x + zones[i].w)
+			z = &zones[i];
+	if (bar) {                       /* follow the drag, seek on release */
+		for (int i = 0; i < nzones; i++)
+			if (zones[i].kind == ZBar)
+				dragpos = zones[i].arg * CLAMP((x - zones[i].x + 0.5) / zones[i].w, 0, 1);
+		if (!down) {
+			char s[32];
+			snprintf(s, sizeof s, "seek %.1f", MAX(dragpos, 0));
+			bar = 0;
+			dragpos = -1;
+			run(s);
+		}
+		return;
+	}
+	if (!down) {
+		pressrow = -1;
+		return;
+	}
+	if (motion) {                    /* drag over rows: select them */
+		if (pressrow >= 0 && z && z->kind == ZRow && v && pressrow < v->l.n && z->arg != v->sel) {
+			if (visual < 0)
+				visual = pressrow;
+			v->sel = z->arg;
+		}
+		return;
+	}
+	*pend = count = 0;
+	if (prompting) {
+		if (prompting == ':' && z && z->kind == ZSug && btn == 0 && z->arg < sug.n) {
+			char *q = sdup(sug.v[z->arg].title);
+			endprompt();
+			search(q);
+			free(q);
+		}
+		return;
+	}
+	*msg = 0;
+	if (btn == 2) {
+		c_back("");
+		return;
+	}
+	if (btn != 0 || !z)
+		return;
+	switch (z->kind) {
+	case ZCmd: run(z->cmd); break;
+	case ZFilter: setfilter(z->arg); break;
+	case ZNext: play(z->arg, 0); break;
+	case ZBar:
+		bar = 1;
+		dragpos = z->arg * (x - z->x + 0.5) / z->w;
+		break;
+	case ZRow:
+		clock_gettime(CLOCK_MONOTONIC, &t);
+		visual = -1;
+		if (lastrow == z->arg && v->sel == z->arg &&
+		    (t.tv_sec - last.tv_sec) * 1000 + (t.tv_nsec - last.tv_nsec) / 1000000 < 400) {
+			lastrow = -1;
+			c_open("");
+			break;
+		}
+		v->sel = pressrow = lastrow = z->arg;
+		last = t;
+		break;
+	}
+}
+
+static void
 readkeys(void)
 {
 	static const struct { const char *seq, *name; } esc[] = {
@@ -2984,17 +3152,44 @@ readkeys(void)
 		{ "[H", "<home>" }, { "[F", "<end>" }, { "OH", "<home>" }, { "OF", "<end>" },
 		{ "[1~", "<home>" }, { "[4~", "<end>" }, { "[5~", "<pgup>" }, { "[6~", "<pgdn>" },
 	};
-	char b[4096], k[16];
-	ssize_t n = read(0, b, sizeof b - 1);
+	static char b[4096];
+	static size_t held;              /* a mouse report cut short by the last read */
+	char k[16];
+	ssize_t n = read(0, b + held, sizeof b - 1 - held);
 	if (n <= 0) {
 		if (n == 0 || (errno != EINTR && errno != EAGAIN))
 			running = 0;
 		return;
 	}
+	n += held;
+	held = 0;
 	b[n] = 0;
+	/* a lone escape may be the start of a sequence still on its way */
+	while ((b[n - 1] == 27 || (n > 1 && b[n - 1] == '[' && b[n - 2] == 27)) && n < (ssize_t)sizeof b - 1) {
+		struct pollfd fd = { 0, POLLIN, 0 };
+		ssize_t m = poll(&fd, 1, 25) > 0 ? read(0, b + n, sizeof b - 1 - n) : 0;
+		if (m <= 0)
+			break;
+		b[n += m] = 0;
+	}
 	for (ssize_t i = 0; i < n; ) {
 		unsigned char c = b[i];
 		size_t e;
+		if (starts(b + i, "\033[<")) {
+			int mb, mx, my;
+			e = i + 3 + strspn(b + i + 3, "0123456789;");
+			if ((ssize_t)e == n && n - i < 32) {
+				memmove(b, b + i, held = n - i);
+				return;
+			}
+			if (sscanf(b + i + 3, "%d;%d;%d", &mb, &mx, &my) == 3 && (b[e] == 'M' || b[e] == 'm')) {
+				mouseevent(mb, mx - 1, my - 1, b[e] == 'M');
+				if (running)
+					draw();  /* the next click needs fresh zones */
+			}
+			i = MIN((ssize_t)e + 1, n);
+			continue;
+		}
 		if (c == 27 && i + 1 < n) {
 			for (e = 0; e < LEN(esc) && !starts(b + i + 1, esc[e].seq); e++);
 			if (e < LEN(esc)) {
@@ -3049,6 +3244,7 @@ static void
 restore(void)
 {
 	if (rawmode) {
+		setmouse(0);
 		fputs("\033[0m\033[?25h\033[?1049l", stdout);
 		fflush(stdout);
 		tcsetattr(0, TCSAFLUSH, &origtio);
@@ -3106,7 +3302,7 @@ savestate(void)
 	free(p);
 	p = datafile("state");
 	if ((f = fopen(p, "w"))) {
-		fprintf(f, "%d %.1f %d %d %d %d\n", gone ? -1 : cur, pos, volume, autoplay, repeat, side);
+		fprintf(f, "%d %.1f %d %d %d %d %d\n", gone ? -1 : cur, pos, volume, autoplay, repeat, side, mouse);
 		fclose(f);
 	}
 	free(p);
@@ -3123,7 +3319,7 @@ loadstate(void)
 	free(p);
 	p = datafile("state");
 	if ((f = fopen(p, "r"))) {
-		if (fscanf(f, "%d %lf %d %d %d %d", &c, &at, &volume, &autoplay, &repeat, &side) < 6)
+		if (fscanf(f, "%d %lf %d %d %d %d %d", &c, &at, &volume, &autoplay, &repeat, &side, &mouse) < 6)
 			c = -1;
 		repeat = CLAMP(repeat, 0, RepOne);
 		side = CLAMP(side, 0, SideLast - 1);
@@ -3234,6 +3430,7 @@ main(int argc, char *argv[])
 	tcsetattr(0, TCSAFLUSH, &t);
 	rawmode = 1;
 	fputs("\033[?1049h\033[?25l", stdout);
+	setmouse(mouse);
 	struct sigaction sa = { .sa_handler = onsignal, .sa_flags = SA_RESTART };
 	sigaction(SIGWINCH, &sa, NULL);
 	sigaction(SIGCONT, &sa, NULL);

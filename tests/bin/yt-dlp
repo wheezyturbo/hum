@@ -8,6 +8,8 @@ with open(tmp + "/ytdlp.log", "a") as f:
     f.write(" ".join(args) + "\n")
 if os.path.exists(tmp + "/unavailable"):
     sys.exit("ERROR: [youtube] %s: Video unavailable" % vid)
+if os.path.exists(tmp + "/bot"):
+    sys.exit("ERROR: [youtube] %s: Sign in to confirm you\u2019re not a bot. Use --cookies" % vid)
 url = "http://127.0.0.1:18099/audio?" + vid
 if "--print" in args:
     print("test agent\t" + (url + "expired" if os.path.exists(tmp + "/expired") else url))

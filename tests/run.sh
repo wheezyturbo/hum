@@ -133,6 +133,13 @@ touch "$HUM_TMP/unavailable"
 c "tab queue" bottom open
 t "yt-dlp's errors are shown" shows "Video unavailable"
 rm "$HUM_TMP/unavailable"
+touch "$HUM_TMP/bot"
+c "tab queue" 2 open
+t "a bot check is explained" shows "wants a bot check"
+before=$(wc -l < "$HUM_TMP/ytdlp.log")
+sleep 2
+t "and hum stops asking" [ "$before" = "$(wc -l < "$HUM_TMP/ytdlp.log")" ]
+rm "$HUM_TMP/bot"
 c "search refused"
 t "refusals are explained" shows "refusing requests"
 c nonsense
@@ -140,19 +147,59 @@ t "unknown command" shows "no command nonsense"
 c help
 t "help" shows "play or open"
 
+# m button column row [M|m]: what a terminal sends for the mouse, from 1
+m()     { keys -l "$(printf '\033[<%d;%d;%d%s' "$1" "$2" "$3" "${4:-M}")"; }
+click() { m 0 "$1" "$2"; m 0 "$1" "$2" m; }
+twice() { p=$(printf '\033[<0;%d;%dM\033[<0;%d;%dm' "$1" "$2" "$1" "$2"); keys -l "$p$p"; }
+row()   { screen | grep -n -- "$1" | head -1 | cut -d: -f1; }
+c "tab library" back "tab home"
+click 35 1
+t "click a tab" shows "^  Library"
+y=$(row "five  ")
+click 5 "$y"
+t "click selects" shows "^▎ five"
+sleep 0.5
+twice 5 "$y"
+t "double click opens" shows "3 Song 3"
+sleep 0.5
+twice 10 7
+t "double click plays" plays "Song 3 - Artist 3"
+click 70 34
+t "click the bar to seek" shows " [12]:[0-9][0-9]  ━"
+m 0 20 34; m 32 100 34; m 0 100 34 m
+t "drag the bar" shows " 3:[0-9][0-9]  ━"
+m 64 60 34
+t "wheel over the player changes volume" shows "vol 40"
+click 5 33
+t "click the player to pause" sh -c "grep -q ‖ '$rt/hum/now'"
+click 5 33
+m 0 10 5; m 32 10 6; m 32 10 7; m 0 10 7 m
+t "drag selects rows" shows "^visual\|^  visual"
+m 2 10 7; m 2 10 7 m; m 2 10 7; m 2 10 7 m
+t "right click goes back" shows "^  Library"
+c "search fin"
+t "results again" shows "Find 3 "
+m 65 10 12; m 65 10 12; m 65 10 12
+t "the wheel scrolls" shows "Find 24"
+click 120 "$(row 'Song 4')"
+t "click what is up next" plays "Song 4 - Artist 4"
+c mouse
+t "mouse off" shows "mouse off"
+c mouse "tab queue"
+
 tmux -L "$sock" resize-window -t hum -x 60 -y 20
-t "small window" shows "vol 35"
+t "small window" shows "vol 40"
 tmux -L "$sock" resize-window -t hum -x 20 -y 8
 t "tiny window" shows "bigger"
 tmux -L "$sock" resize-window -t hum -x 130 -y 36
 c "tab queue" top open
-t "playing again" plays "Song 5 - Artist 5"
+t "playing again" plays "Song 1 - Artist 1"
 c "seek 1:00" q
 t "quits cleanly" exited
 t "no sanitizer reports" clean
 tmux -L "$sock" kill-session -t hum
 launch
-t "comes back paused where it was" shows "‖ Song 5"
+t "comes back paused where it was" shows "‖ Song 1"
 t "at the same position" shows "1:0[0-9]  ━"
 t "one copy at a time" sh -c "tmux -L $sock new-window -d -t hum './hum 2>$HUM_TMP/second'; sleep 0.5; grep -q 'already running' '$HUM_TMP/second'"
 c q

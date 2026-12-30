@@ -45,6 +45,11 @@ want a JavaScript runtime such as deno. ffmpeg is only needed for downloads.
 | `W` | download; downloaded songs play from disk |
 | `:` | any command: `:vol 40`, `:seek 1:30`, `:sleep 30`, `:save mix`, `:speed 1.2` |
 
+The mouse works too: click tabs and what's up next, double click to play or
+open, right click to go back, drag over songs to select them, drag the progress
+bar to seek, and scroll over the player for volume. Hold shift to select text
+as usual, or turn the mouse off with `:mouse`.
+
 Enter in an album or playlist queues all of it. Enter anywhere else plays the
 song and continues with radio (`:autoplay` turns that off).
 
@@ -63,6 +68,23 @@ grep, sort, cat and git all work on favourites, history and playlists.
 
 Edit `config.h` and run `make`. Keys, colours, layout, audio format, download
 folder, notifications and mpv options are all there.
+
+## When YouTube asks for a bot check
+
+"Sign in to confirm you're not a bot" means YouTube distrusts your network or
+your copy of yt-dlp, not that hum needs an account. In this order:
+
+1. Update yt-dlp and install [deno](https://deno.com), which it uses to run
+   YouTube's scripts.
+2. Turn off a VPN, or try another network. A flagged address often recovers by
+   itself after some hours or days.
+3. Add a token provider plugin such as
+   [bgutil](https://github.com/Brainicism/bgutil-ytdlp-pot-provider), as
+   yt-dlp's [PO token guide](https://github.com/yt-dlp/yt-dlp/wiki/PO-Token-Guide)
+   describes.
+
+`yt-dlp -F 'https://www.youtube.com/watch?v=...'` shows whether it worked. hum
+runs yt-dlp with your own `~/.config/yt-dlp/config`, so options set there count.
 
 ## Limits
 
