@@ -3,12 +3,12 @@
 import json, os, sys
 
 args, tmp = sys.argv[1:], os.environ["HUM_TMP"]
-vid = args[-1].split("=")[-1]
+vid = next(a for a in args if "watch?v=" in a).split("=")[-1]
 with open(tmp + "/ytdlp.log", "a") as f:
     f.write(" ".join(args) + "\n")
 if os.path.exists(tmp + "/unavailable"):
     sys.exit("ERROR: [youtube] %s: Video unavailable" % vid)
-if os.path.exists(tmp + "/bot"):
+if os.path.exists(tmp + "/bot") or os.path.exists(tmp + "/quickbot") and "--extractor-args" in args:
     sys.exit("ERROR: [youtube] %s: Sign in to confirm you\u2019re not a bot. Use --cookies" % vid)
 if os.path.exists(tmp + "/noquick") and "--extractor-args" in args:
     sys.exit("ERROR: [youtube] %s: No video formats found!" % vid)
@@ -19,4 +19,4 @@ elif "-x" in args:
     open(args[args.index("-o") + 1] % {"title": "Saved", "id": vid, "ext": "opus"}, "w").close()
 else:
     fmt = {"format_id": "0", "url": url, "ext": "wav", "acodec": "pcm", "vcodec": "none", "protocol": "http"}
-    print(json.dumps(dict(fmt, id=vid, title="stand-in", extractor="test", webpage_url=args[-1], formats=[fmt])))
+    print(json.dumps(dict(fmt, id=vid, title="stand-in", extractor="test", webpage_url=vid, formats=[fmt])))

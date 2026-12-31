@@ -8,7 +8,7 @@ sock=hum-test-$$
 rm -rf "$HUM_TMP"
 mkdir -p "$HUM_TMP/data/hum/playlists" "$HUM_TMP/home"
 rt=$(mktemp -d)
-export HUM_TMP XDG_DATA_HOME="$HUM_TMP/data" XDG_RUNTIME_DIR="$rt" HOME="$HUM_TMP/home"
+export HUM_TMP XDG_DATA_HOME="$HUM_TMP/data" XDG_RUNTIME_DIR="$rt" XDG_CACHE_HOME="$HUM_TMP/cache" HOME="$HUM_TMP/home"
 export PATH="$PWD/bin:$PATH" LC_ALL="${HUM_LOCALE:-C.UTF-8}" no_proxy=127.0.0.1 NO_PROXY=127.0.0.1
 export ASAN_OPTIONS=detect_leaks=0
 fails=0 n=0
@@ -62,6 +62,9 @@ done > "$XDG_DATA_HOME/hum/playlists/five.tsv"
 for i in 1 2 3 4 5 6 7; do
 	printf 'fresh%06d\tFresh %d\tArtist\tAlbum\t4:00\n' $i $i
 done > "$XDG_DATA_HOME/hum/playlists/alt.tsv"
+
+printf 'old00000001\tOld 1\tArtist\tAlbum\t4:00\nold00000002\tOld 2\tArtist\tAlbum\t4:00\n' \
+	> "$XDG_DATA_HOME/hum/playlists/again.tsv"
 
 launch
 t "home loads" shows "Someone & Co"
@@ -155,6 +158,32 @@ c 6 open
 t "the full lookup steps in when the quick one finds nothing" plays "Fresh 6 - Artist"
 rm "$HUM_TMP/noquick"
 sleep 1
+touch "$HUM_TMP/quickbot"
+c "tab library" back
+keys /; keys -l again; keys Enter; keys Enter
+t "find the old list" shows "2 Old 2"
+c 1 open
+t "the full lookup answers a bot check" plays "Old 1 - Artist"
+t "with two calls" once old00000001 2
+t "a heard song is kept" [ -s "$XDG_CACHE_HOME/hum/old00000001.mka" ]
+c next
+t "and goes first from then on" plays "Old 2 - Artist"
+t "with one call" once old00000002 1
+rm "$HUM_TMP/quickbot"
+c "seek 0" prev
+t "a kept song plays" plays "Old 1 - Artist"
+t "without asking again" once old00000001 2
+echo junk > "$XDG_CACHE_HOME/hum/old00000002.mka"
+c next
+t "a damaged copy is replaced" plays "Old 2 - Artist"
+t "with a whole one" sh -c "[ \$(wc -c < '$XDG_CACHE_HOME/hum/old00000002.mka') -gt 100000 ]"
+sleep 1
+c "tab library" back
+keys /; keys -l alt; keys Enter; keys Enter
+t "back to the long list" shows "7 Fresh 7"
+c 6 open
+t "and playing it" plays "Fresh 6 - Artist"
+sleep 1
 touch "$HUM_TMP/unavailable"
 c next
 t "yt-dlp's errors are shown" shows "Video unavailable"
@@ -167,6 +196,8 @@ before=$(wc -l < "$HUM_TMP/ytdlp.log")
 sleep 2
 t "and hum stops asking" [ "$before" = "$(wc -l < "$HUM_TMP/ytdlp.log")" ]
 rm "$HUM_TMP/bot"
+sleep 1
+c "tab library" 1 open
 c "search refused"
 t "refusals are explained" shows "refusing requests"
 c nonsense

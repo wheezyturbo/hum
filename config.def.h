@@ -29,6 +29,7 @@ static int side     = SideQueue;         /* SideOff, SideQueue, SideLyrics */
 static const char *ytdlp   = "yt-dlp";
 static const char *format  = "bestaudio/best";
 static const char *musicdir = "~/Music/hum";   /* where :w puts files */
+#define CACHEMB 1024                     /* MB of heard songs kept in ~/.cache/hum; 0: none */
 static const char *country = "";         /* "IN", "US"...; empty: from your IP */
 
 /* run on every new track with title, artist and album appended; e.g.

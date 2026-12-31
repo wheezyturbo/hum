@@ -33,6 +33,9 @@ Print the version.
 .Bl -tag -width Ds
 .It Pa ~/.local/share/hum/favourites.tsv , history.tsv , playlists/*.tsv
 One song per line: id, title, artist, album, length, artist id, album id.
+.It Pa ~/.cache/hum
+Songs heard before, up to 1 GB; the ones not heard for longest go first.
+Safe to delete.
 .It Pa $XDG_RUNTIME_DIR/hum/fifo
 Accepts commands, one per line.
 .It Pa $XDG_RUNTIME_DIR/hum/now

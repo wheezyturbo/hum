@@ -13,7 +13,7 @@ and yt-dlp; no curses, no daemon, no config parser.
 
     # Arch            pacman -S mpv curl yt-dlp ffmpeg
     # Debian/Ubuntu   apt install libmpv-dev libcurl4-openssl-dev pkg-config ffmpeg
-    # macOS           brew install mpv curl yt-dlp pkg-config ffmpeg   (untested)
+    # macOS           brew install mpv curl yt-dlp pkg-config ffmpeg
     # and there:      export PKG_CONFIG_PATH=$(brew --prefix libarchive)/lib/pkgconfig
     make && sudo make install
 
@@ -72,8 +72,9 @@ folder, notifications and mpv options are all there.
 
 ## When YouTube asks for a bot check
 
-"Sign in to confirm you're not a bot" means YouTube distrusts your network or
-your copy of yt-dlp, not that hum needs an account. In this order:
+"Sign in to confirm you're not a bot" means YouTube distrusts your network, not
+that hum needs an account. hum keeps its requests few: one for each new song,
+none for songs it has kept. If YouTube still asks:
 
 1. Update yt-dlp and install [deno](https://deno.com), which it uses to run
    YouTube's scripts.
@@ -82,7 +83,8 @@ your copy of yt-dlp, not that hum needs an account. In this order:
 3. Add a token provider plugin such as
    [bgutil](https://github.com/Brainicism/bgutil-ytdlp-pot-provider), as
    yt-dlp's [PO token guide](https://github.com/yt-dlp/yt-dlp/wiki/PO-Token-Guide)
-   describes.
+   describes. When its own quick lookup is refused, hum asks yt-dlp for a full
+   one, which uses the plugin. A token doesn't lift a block on your address.
 
 `yt-dlp -F 'https://www.youtube.com/watch?v=...'` shows whether it worked. hum
 runs yt-dlp with your own `~/.config/yt-dlp/config`, so options set there count.

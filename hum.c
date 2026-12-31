@@ -17,6 +17,7 @@
 #include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <time.h>
@@ -90,6 +91,9 @@ typedef struct { int y, x, w, kind, arg; const char *cmd; } Zone;   /* clickable
 typedef struct { const char *name; void (*fn)(const char *); const char *help; } Cmd;
 
 #include "config.h"
+#ifndef CACHEMB                  /* a config.h from before 0.2.0 */
+#define CACHEMB 1024
+#endif
 
 /* state */
 static View *tabs[NTab][24];
@@ -108,6 +112,9 @@ static char *preid;              /* song last looked up ahead of time */
 static struct { char *id, *url, *ua; time_t at; } links[64];   /* streams already looked up */
 static long loadat, lastlook, playedat;  /* ms: put off lookup, last lookup, track began */
 static time_t sleepat, botat;  /* botat: when YouTube last asked for a bot check */
+static time_t fullat;            /* when only the full lookup last worked */
+static char *keepid;             /* song last written to the cache */
+static int keeping;              /* mpv is writing it */
 static int usedpre, prebusy;
 
 static Line *ly;
@@ -123,13 +130,15 @@ static void (*confirmed)(void);
 
 static mpv_handle *mpv;
 static int wake[2], fifofd = -1;
-static char *datadir, *rundir;
+static char *datadir, *rundir, *cachedir;
 static struct termios origtio;
 static int rawmode, running = 1, spin;
 static volatile sig_atomic_t resized = 1, quitsig;
 
 static Cell *scr, *old;
 static int W, H;
+
+enum { KEEP = 1 };               /* mpv reply to dump-cache */
 
 static Zone zones[512];           /* rebuilt by every draw */
 static int nzones, mouse = 1, pressrow = -1;
@@ -842,13 +851,13 @@ lyricsjob(Job *job)
 }
 
 static void
-resolvejob(Job *job)
+lookup(Job *job, int quick)
 {
 	int st;
 	char *url = fmt(WATCH "%s", job->a), *s;
 	char *argv[] = { (char *)ytdlp, "--no-warnings", "--no-playlist", "-f", (char *)format,
-		"--extractor-args", QUICK,
-		"--print", "%(http_headers.User-Agent)s\t%(url)s", url, NULL };
+		"--print", "%(http_headers.User-Agent)s\t%(url)s", url,
+		quick ? "--extractor-args" : NULL, QUICK, NULL };
 	s = capture(argv, 2, &st);
 	for (char *p = s, *l, *t; (l = strsep(&p, "\r\n")); )
 		if (!st && !job->out && (t = strstr(l, "\thttp"))) {
@@ -859,6 +868,21 @@ resolvejob(Job *job)
 			set(&job->err, sdup(l));
 	free(s);
 	free(url);
+}
+
+/* job->b: "quick" or "full" for just that lookup, NULL to let the full one,
+ * which can use a token plugin, answer a bot check. Tells which one worked. */
+static void
+resolvejob(Job *job)
+{
+	int full = eq(job->b, "full");
+	if (!full)
+		lookup(job, 1);
+	if (full || (!job->b && job->err)) {
+		set(&job->err, NULL);
+		lookup(job, 0);
+		set(&job->b, sdup("full"));
+	}
 }
 
 static void
@@ -1188,6 +1212,13 @@ addlookup(const char *id, const char *url, const char *ua)
 static char *localfile(const char *);
 static int seconds(const char *);
 
+static void
+resolve(const char *id)
+{
+	time_t t = time(NULL);
+	start(JResolve, 0, 0, id, t - botat < 300 ? "quick" : t - fullat < 3600 ? "full" : NULL);
+}
+
 /* look up the next song shortly before it is due, so skipping costs nothing */
 static void
 prefetch(void)
@@ -1206,7 +1237,7 @@ prefetch(void)
 		return;
 	}
 	prebusy = 1;
-	start(JResolve, 0, 0, preid, NULL);
+	resolve(preid);
 }
 
 /* the queue or the playing track changed: get ready for what follows */
@@ -1232,7 +1263,82 @@ localfile(const char *id)
 	}
 	free(dir);
 	free(pat);
+	if (!r && CACHEMB > 0 && id) {
+		r = fmt("%s/%s.mka", cachedir, id);
+		if (access(r, R_OK))
+			set(&r, NULL);
+	}
 	return r;
+}
+
+/* Songs heard before play from disk: no lookup, no download. Once mpv holds
+ * all of one in memory, have it write that out. */
+static void
+keep(void)
+{
+	static long last;
+	mpv_node st;
+	int whole = 0;
+	if (CACHEMB <= 0 || !loaded || keeping || eq(keepid, now.id) || strchr(now.id, '/') || ms() - last < 1000)
+		return;
+	last = ms();
+	char *f = localfile(now.id);
+	if (f) {
+		utimes(f, NULL);         /* the cache drops what was heard longest ago */
+		free(f);
+		set(&keepid, sdup(now.id));
+		return;
+	}
+	if (mpv_get_property(mpv, "demuxer-cache-state", MPV_FORMAT_NODE, &st) < 0)
+		return;
+	if (st.format == MPV_FORMAT_NODE_MAP)
+		for (int i = 0; i < st.u.list->num; i++) {
+			const char *k = st.u.list->keys[i];
+			if (!strcmp(k, "bof-cached") || !strcmp(k, "eof-cached"))
+				whole += st.u.list->values[i].u.flag;
+		}
+	mpv_free_node_contents(&st);
+	if (whole != 2)
+		return;
+	set(&keepid, sdup(now.id));
+	f = fmt("%s/tmp.mka", cachedir);
+	const char *cmd[] = { "dump-cache", "0", "1e6", f, NULL };
+	keeping = mpv_command_async(mpv, KEEP, cmd) >= 0;
+	free(f);
+}
+
+static void
+kept(int err)                            /* mpv is done writing: file it, make room */
+{
+	char *tmp = fmt("%s/tmp.mka", cachedir), *f = fmt("%s/%s.mka", cachedir, keepid);
+	keeping = 0;
+	if (err < 0 || !eq(keepid, now.id) || rename(tmp, f))    /* skipped meanwhile: may be cut short */
+		unlink(tmp);
+	free(tmp);
+	free(f);
+	for (;;) {
+		char *old = NULL, *pat = fmt("%s/*.mka", cachedir);
+		double sum = 0;
+		time_t t = 0;
+		struct stat sb;
+		glob_t g;
+		if (!glob(pat, 0, NULL, &g)) {
+			for (size_t i = 0; i < g.gl_pathc; i++)
+				if (!stat(g.gl_pathv[i], &sb)) {
+					sum += sb.st_size;
+					if (!old || sb.st_mtime < t) {
+						t = sb.st_mtime;
+						set(&old, sdup(g.gl_pathv[i]));
+					}
+				}
+			globfree(&g);
+		}
+		free(pat);
+		int done = !old || sum <= CACHEMB * 1048576.0 || unlink(old);
+		free(old);
+		if (done)
+			break;
+	}
 }
 
 static void
@@ -1281,7 +1387,7 @@ load(int force)
 			if (!eq(lookid, now.id)) {
 				set(&lookid, sdup(now.id));
 				if (!eq(preid, now.id) || !prebusy)
-					start(JResolve, 0, 0, now.id, NULL);
+					resolve(now.id);
 			}
 			return;
 		}
@@ -1517,6 +1623,10 @@ finish(Job *j)
 			prebusy = 0;
 		if (j->err)
 			botat = time(NULL);
+		else if (j->out && eq(j->b, "full"))
+			fullat = time(NULL);
+		if (j->out)
+			botat = 0;
 		if (!eq(j->a, lookid))
 			break;
 		set(&lookid, NULL);
@@ -1558,9 +1668,12 @@ mpvevents(void)
 			mpv_event_property *p = e->data;
 			int flag = p->format == MPV_FORMAT_FLAG && *(int *)p->data;
 			double d = p->format == MPV_FORMAT_DOUBLE ? *(double *)p->data : 0;
-			if (!strcmp(p->name, "time-pos")) { if (loaded) pos = d; }
+			if (!strcmp(p->name, "time-pos")) { if (loaded) pos = d; keep(); }
 			else if (!strcmp(p->name, "duration")) dur = d;
 			else if (!strcmp(p->name, "paused-for-cache")) buffering = flag;
+		} else if (e->event_id == MPV_EVENT_COMMAND_REPLY) {
+			if (e->reply_userdata == KEEP)
+				kept(e->error);
 		} else if (e->event_id == MPV_EVENT_LOG_MESSAGE) {
 			mpv_event_log_message *m = e->data;
 			if (!*mpverr) {
@@ -1607,6 +1720,15 @@ mpvevents(void)
 					continue;
 				}
 				loaded = 0;
+				char *bad = fmt("%s/%s.mka", cachedir, now.id);
+				int dropped = CACHEMB > 0 && !unlink(bad);
+				free(bad);
+				if (dropped) {     /* a damaged copy: fetch it again */
+					set(&keepid, NULL);
+					startpos = pos;
+					load(0);
+					continue;
+				}
 				if (strstr(mpverr, "not a bot")) {
 					botcheck();
 					continue;
@@ -3472,9 +3594,12 @@ main(int argc, char *argv[])
 
 	p = getenv("XDG_DATA_HOME");
 	datadir = p && *p ? fmt("%s/hum", p) : fmt("%s/.local/share/hum", S(getenv("HOME")));
+	p = getenv("XDG_CACHE_HOME");
+	cachedir = p && *p ? fmt("%s/hum", p) : fmt("%s/.cache/hum", S(getenv("HOME")));
 	p = getenv("XDG_RUNTIME_DIR");
 	rundir = p && *p ? fmt("%s/hum", p) : fmt("%s/run", datadir);
 	mkdirs(rundir);
+	mkdirs(cachedir);
 	p = datafile("playlists");
 	mkdirs(p);
 	free(p);
